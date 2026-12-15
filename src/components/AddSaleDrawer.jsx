@@ -121,6 +121,11 @@ function LineSection({
   const stockOf = (id) =>
     options.find((o) => o.id === id)?.totalQtyGm ?? Infinity;
 
+  // A line from a saved sale carries the bare name. Show the picker's label
+  // instead, so a repeated product name still says which sheet it's from.
+  const labelOf = (line) =>
+    options.find((o) => o.id === line.id)?.name ?? line.name;
+
   function pick(name) {
     const match = available.find(
       (o) => o.name.trim().toLowerCase() === name.trim().toLowerCase(),
@@ -251,7 +256,7 @@ function LineSection({
           {lines.map((line, i) => (
             <AddedChip
               key={line.id}
-              line={line}
+              line={{ ...line, name: labelOf(line) }}
               stockGm={stockOf(line.id)}
               onQty={(qty) =>
                 onLinesChange(

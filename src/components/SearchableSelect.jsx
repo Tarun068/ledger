@@ -37,6 +37,9 @@ export default function SearchableSelect({
   const [open, setOpen] = useState(false);
   // Which option the arrow keys have landed on; -1 is "none highlighted yet".
   const [active, setActive] = useState(-1);
+  // Whether the arrow keys (rather than the mouse) moved the highlight last.
+  // Only then does the list scroll to follow it; see the effect below.
+  const followActive = useRef(false);
   const containerRef = useRef(null);
   const listRef = useRef(null);
   const localRef = useRef(null);
@@ -60,11 +63,29 @@ export default function SearchableSelect({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
 
-  // A highlight the user can't see is worse than none — keep it in view as the
-  // arrow keys walk past the bottom of the 13rem-tall list.
+  // A highlight the user can't see is worse than none, so keep it in view as
+  // the arrow keys walk past the edge of the 13rem-tall list. Only for the
+  // keyboard: a row highlighted by hovering is already under the pointer, and
+  // scrolling "to" it slid the list beneath a still mouse, which hovered the
+  // next row, which scrolled again. On Add Sale the list ran away or bounced
+  // between two spots on its own (Dec 2026). The list's own scrollTop is set
+  // directly: scrollIntoView would also scroll the drawer or page around it.
   useEffect(() => {
-    if (!open || active < 0) return;
-    listRef.current?.children[active]?.scrollIntoView({ block: "nearest" });
+    if (!open || active < 0 || !followActive.current) return;
+    const list = listRef.current;
+    const row = list?.children[active];
+    if (!row) return;
+    // The ends go all the way, padding included, so wrapping round to the
+    // first row looks just like the list did when it opened.
+    const top = active === 0 ? 0 : row.offsetTop;
+    const bottom =
+      active === list.children.length - 1
+        ? list.scrollHeight
+        : row.offsetTop + row.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = bottom - list.clientHeight;
+    }
   }, [open, active]);
 
   function pick(opt) {
@@ -85,6 +106,7 @@ export default function SearchableSelect({
   function onKeyDown(e) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
+      followActive.current = true;
       if (!open) {
         setOpen(true);
         setActive(e.key === "ArrowDown" ? 0 : filtered.length - 1);
@@ -179,7 +201,11 @@ export default function SearchableSelect({
               const highlighted = i === active;
               return (
                 <li
-                  key={o}
+                  // By position, not by text: two options can read the same
+                  // (one product name cut from two sheets), and a repeated key
+                  // made React leave stale rows in the list as it filtered.
+                  // The rows hold no state, so position is a safe key.
+                  key={i}
                   id={`${listId}-opt-${i}`}
                   role="option"
                   aria-selected={selected}
@@ -188,7 +214,10 @@ export default function SearchableSelect({
                     type="button"
                     tabIndex={-1}
                     onMouseDown={(e) => e.preventDefault()}
-                    onMouseEnter={() => setActive(i)}
+                    onMouseEnter={() => {
+                      followActive.current = false;
+                      setActive(i);
+                    }}
                     onClick={() => pick(o)}
                     className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm transition-colors ${
                       highlighted ? "bg-blue-50" : ""

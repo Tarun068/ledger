@@ -28,6 +28,7 @@ import {
   PAYMENT_TYPES,
   paymentTypeLabel,
   byProductLabel,
+  withUniqueNames,
   saleLines,
   emptySaleForm,
   buildSalePayload,
@@ -407,7 +408,9 @@ export default function Sales() {
           totalQtyGm: b.totalQty ?? 0,
         }));
         const sellable = rows.filter((b) => b.id && b.name);
-        setByProducts(sellable);
+        // Labels already carry the source; this only numbers a label that
+        // still repeats, so every byproduct stays pickable.
+        setByProducts(withUniqueNames(sellable));
 
         if (raw.length && !sellable.length) {
           // Say which half is missing, and dump a row so the gap is obvious.
@@ -442,13 +445,17 @@ export default function Sales() {
 
       if (productRes.status === "fulfilled") {
         setProducts(
-          productRes.value
-            .map((p) => ({
-              id: p._id ?? p.id,
-              name: p.productName || "",
-              totalQtyGm: p.totalQty ?? 0,
-            }))
-            .filter((p) => p.id && p.name),
+          withUniqueNames(
+            productRes.value
+              .map((p) => ({
+                id: p._id ?? p.id,
+                name: p.productName || "",
+                // Shown only when another product has the same name.
+                source: p.rawMaterialName || "",
+                totalQtyGm: p.totalQty ?? 0,
+              }))
+              .filter((p) => p.id && p.name),
+          ),
         );
       } else {
         toast.error("Couldn't load products");

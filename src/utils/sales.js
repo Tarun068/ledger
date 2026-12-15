@@ -32,6 +32,46 @@ export function byProductLabel(name, rawMaterialName) {
   return from ? `${base} (${from})` : base;
 }
 
+/**
+ * Picker rows `{ id, name, source? }` with every `name` made unique.
+ *
+ * The sale pickers match a pick by its text, so two rows reading the same
+ * couldn't both be picked: choosing the second "10X19 M5" always took the
+ * first, wrong product and wrong stock. Products do repeat, because the same
+ * size can be cut from two sheets. A repeated name gets its source sheet in
+ * brackets, the way byproducts always show theirs ("10X19 M5 (10X19P M5)"),
+ * and anything still repeated after that is numbered ("#2"). Names that were
+ * unique are left exactly as they were.
+ */
+export function withUniqueNames(rows) {
+  const keyOf = (name) => name.trim().toLowerCase();
+  const tally = (list) => {
+    const counts = new Map();
+    list.forEach((r) => {
+      const k = keyOf(r.name);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    });
+    return counts;
+  };
+
+  const named = tally(rows);
+  const withSource = rows.map((r) =>
+    named.get(keyOf(r.name)) > 1
+      ? { ...r, name: byProductLabel(r.name, r.source) }
+      : r,
+  );
+
+  const labelled = tally(withSource);
+  const seen = new Map();
+  return withSource.map((r) => {
+    const k = keyOf(r.name);
+    if (labelled.get(k) < 2) return r;
+    const n = (seen.get(k) ?? 0) + 1;
+    seen.set(k, n);
+    return n === 1 ? r : { ...r, name: `${r.name} #${n}` };
+  });
+}
+
 // Fields GET /sales will sort on — anything else has to stay unsorted.
 // `quantity` dropped out when sales went multi-item: a sale no longer has one.
 export const SORTABLE_FIELDS = [
