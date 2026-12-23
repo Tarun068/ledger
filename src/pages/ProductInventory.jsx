@@ -4,6 +4,7 @@ import { Boxes, Package, PackageCheck, PackageX, Upload } from "lucide-react";
 import InventoryTab from "../components/InventoryTab";
 import StockAdjustmentModal from "../components/StockAdjustmentModal";
 import BulkImportModal from "../components/BulkImportModal";
+import { byProductLabel } from "../utils/sales";
 import { gmToKgDisplay } from "../utils/units";
 import {
   GetProducts,
@@ -66,10 +67,12 @@ const normalizeProduct = (raw) => ({
 });
 const normalizeByProduct = (raw) => ({
   // The inventory row's ObjectId, which the stock-adjustment endpoint takes.
-  // The slug alone repeats across source sheets ("Khuniya" from each sheet).
-  id: raw._id ?? `${raw.slug}:${raw.rawMaterialId ?? ""}`,
+  // The slug alone repeats: "Khuniya" has a row per byProductKey.
+  id: raw._id ?? `${raw.slug}:${raw.byProductKey ?? ""}`,
   byProductName: raw.byProductName || "—",
-  rawMaterialName: raw.rawMaterialName || "",
+  // Point + grade ("120 J7"). Stock is grouped by it, whatever size the sheet
+  // was, so it names the row where rawMaterialName is only the last sheet.
+  byProductKey: raw.byProductKey || "",
   totalQtyGm: raw.totalQty ?? 0,
   status:
     raw.status || (Number(raw.totalQty) > 0 ? "in_stock" : "out_of_stock"),
@@ -120,11 +123,7 @@ const BYPRODUCT_COLUMNS = [
     render: (r) => (
       <span
         className="block truncate"
-        title={
-          r.rawMaterialName
-            ? `${r.byProductName} (from ${r.rawMaterialName})`
-            : r.byProductName
-        }
+        title={byProductLabel(r.byProductName, r.byProductKey)}
       >
         <Link
           to={byProductHistoryPath(r)}
@@ -132,8 +131,8 @@ const BYPRODUCT_COLUMNS = [
         >
           {r.byProductName}
         </Link>
-        {r.rawMaterialName && (
-          <span className="ml-1.5 text-slate-400">({r.rawMaterialName})</span>
+        {r.byProductKey && (
+          <span className="ml-1.5 text-slate-400">({r.byProductKey})</span>
         )}
       </span>
     ),
@@ -153,8 +152,8 @@ const BYPRODUCT_COLUMNS = [
 ];
 
 // Phone/tablet cards — the same layout as the Raw Material page's. Module-level
-// so InventoryTab gets a stable object. `rawMaterialName` is "—" (product) or
-// "" (byproduct) when there's no source sheet, and the line drops it then.
+// so InventoryTab gets a stable object. A product with no source sheet has "—"
+// for `rawMaterialName`, and the line drops it then.
 const hasSheet = (name) => name && name !== "—";
 
 const PRODUCT_CARD = {
@@ -168,8 +167,7 @@ const PRODUCT_CARD = {
 const BYPRODUCT_CARD = {
   title: (r) => r.byProductName,
   to: byProductHistoryPath,
-  subtitle: (r) =>
-    hasSheet(r.rawMaterialName) ? `From ${r.rawMaterialName}` : null,
+  subtitle: (r) => r.byProductKey || null,
 };
 
 const productStats = (s) => [
@@ -266,9 +264,7 @@ export default function ProductInventory() {
   const adjustByProduct = (row) => setAdjust({ kind: "byproduct", row });
   const adjustName =
     adjust?.kind === "byproduct"
-      ? adjust.row.rawMaterialName
-        ? `${adjust.row.byProductName} (${adjust.row.rawMaterialName})`
-        : adjust.row.byProductName
+      ? byProductLabel(adjust.row.byProductName, adjust.row.byProductKey)
       : adjust?.row.productName;
   // Bumped after a save or a queued import so InventoryTab reloads.
   const [reloadKey, setReloadKey] = useState(0);

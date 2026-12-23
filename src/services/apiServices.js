@@ -441,7 +441,7 @@ export const adjustProductStock = (id, data) => {
 /**
  * The by-product twin: same body, landing in by_product_stock_movements.
  * `id` is the by-product inventory row's `_id`, NOT its slug. One slug
- * ("khuniya") has a row per source sheet, so the slug doesn't pick one out.
+ * ("khuniya") has a row per `byProductKey`, so the slug doesn't pick one out.
  */
 export const adjustByProductStock = (id, data) => {
   return POST(`/by-products/${id}/stock-adjustments`, data);
@@ -626,7 +626,7 @@ export const importProductInventory = (file) => {
   return UPLOAD(`/products/import`, body);
 };
 
-// By-product inventory (grouped by slug).
+// By-product inventory (grouped by slug + byProductKey, the point + grade).
 export const GetByProducts = ({
   search,
   status,

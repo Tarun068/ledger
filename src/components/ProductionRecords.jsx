@@ -32,16 +32,26 @@ function normalizeProduction(raw) {
   return {
     id: raw._id ?? raw.id,
     productName: raw.productName || "—",
-    rawMaterialName: raw.rawMaterialName || "—",
+    // The sheet, or "SCRAP (120P M5)" for a run cut from a byproduct, which
+    // has no rawMaterialName.
+    sourceName: raw.sourceName || raw.rawMaterialName || "—",
+    fromByProduct: raw.sourceType === "by_product",
     // Null on runs recorded before the field existed.
     productionType: raw.productionType ?? "",
     productSize: raw.productSize || "—",
-    productQtyGm: raw.totalQty ?? 0,
+    // What actually left the source's stock. `totalQty` always adds up the
+    // items, so it's off for a manual weight or waste that was added back.
+    productQtyGm: raw.sourceConsumedQty ?? raw.totalQty ?? 0,
     wasteQtyGm: raw.wasteQty ?? 0,
+    wasteAdded: raw.wasteDirection === "add",
     productionDate: raw.productionDate || "",
     byProducts: Array.isArray(raw.byProducts) ? raw.byProducts : [],
   };
 }
+
+/** "5 kg", or "+5 kg" when it was added back to stock. */
+const wasteText = (r) =>
+  `${r.wasteAdded && r.wasteQtyGm > 0 ? "+" : ""}${gmToKgDisplay(r.wasteQtyGm)} kg`;
 
 /**
  * ByproductsToggle
@@ -305,7 +315,7 @@ export default function ProductionRecords({
   function requestDelete(row) {
     setConfirmState({
       title: "Delete production?",
-      message: `Delete "${row.productName}"? This restores the deducted raw material stock and can't be undone.`,
+      message: `Delete "${row.productName}"? This restores the deducted ${row.fromByProduct ? "byproduct" : "raw material"} stock and can't be undone.`,
       confirmLabel: "Yes, delete",
       onConfirm: () => doDelete(row),
     });
@@ -433,7 +443,7 @@ export default function ProductionRecords({
                         {r.productName}
                       </p>
                       <p className="mt-0.5 truncate text-xs text-slate-400">
-                        from {r.rawMaterialName} · {fmtDate(r.productionDate)}
+                        from {r.sourceName} · {fmtDate(r.productionDate)}
                       </p>
                       <div className="mt-1.5 flex flex-wrap items-center gap-2">
                         {r.productionType && (
@@ -472,7 +482,7 @@ export default function ProductionRecords({
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-400">Produced</dt>
+                      <dt className="text-slate-400">Used</dt>
                       <dd className="mt-0.5 font-semibold text-slate-900">
                         {gmToKgDisplay(r.productQtyGm)} kg
                       </dd>
@@ -480,7 +490,7 @@ export default function ProductionRecords({
                     <div>
                       <dt className="text-slate-400">Waste</dt>
                       <dd className="mt-0.5 font-semibold text-slate-700">
-                        {gmToKgDisplay(r.wasteQtyGm)} kg
+                        {wasteText(r)}
                       </dd>
                     </div>
                   </dl>
@@ -524,7 +534,7 @@ export default function ProductionRecords({
                   {rows.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-50/70 align-top">
                       <td className="py-3 px-4 text-slate-600 whitespace-nowrap font-bold">
-                        {r.rawMaterialName}
+                        {r.sourceName}
                       </td>
                       <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
                         <span className="inline-flex items-center gap-2.5">
@@ -545,7 +555,7 @@ export default function ProductionRecords({
                         {gmToKgDisplay(r.productQtyGm)} kg
                       </td>
                       <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
-                        {gmToKgDisplay(r.wasteQtyGm)} kg
+                        {wasteText(r)}
                       </td>
                       <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
                         {fmtDate(r.productionDate)}

@@ -63,7 +63,7 @@ function AddedChip({ line, stockGm, onQty, onRemove }) {
         <AlertTriangle size={12} className="shrink-0 text-amber-500" />
       )}
       {/* Roomier than the products need, because a byproduct label carries its
-          source material too — "Khuniya (12X120K M8)". */}
+          key too — "Khuniya (120K M8)". */}
       <span className="max-w-[13rem] truncate text-sm font-medium text-slate-800">
         {line.name}
       </span>

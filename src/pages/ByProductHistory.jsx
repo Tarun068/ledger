@@ -145,7 +145,7 @@ function SortIcon({ dir }) {
   );
 }
 
-/** Source material as a small pill under the title. */
+/** Which row of this byproduct it is, as a small pill under the title. */
 function SpecPill({ label, value }) {
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs">
@@ -299,8 +299,8 @@ export default function ByProductHistory() {
             and sales change its stock too, but they aren't listed here.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            {spec.rawMaterialName && (
-              <SpecPill label="From" value={spec.rawMaterialName} />
+            {spec.byProductKey && (
+              <SpecPill label="Point & grade" value={spec.byProductKey} />
             )}
             {byProduct && (
               <span

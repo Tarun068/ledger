@@ -6,6 +6,8 @@
 // response envelope (`res.data.data`) into the shapes the page renders, and
 // default every number to 0 so a missing field can't render "NaN kg".
 
+import { byProductLabel } from "./sales";
+
 const num = (v) => Number(v) || 0;
 
 /** The `data` block out of the standard `{ success, message, data }` envelope. */
@@ -105,15 +107,29 @@ export function normalizeTopProducts(res) {
 
 /* ------------------------------- out of stock ------------------------------ */
 
-// Where each kind of empty row sends you when clicked.
+// Where each kind of empty row sends you when clicked, and what it's called.
+// Named per kind because products and byproducts carry a rawMaterialName too,
+// for the sheet they came off.
 const OUT_OF_STOCK_GROUPS = [
-  { field: "products", kind: "Product", href: "/product-inventory" },
-  { field: "rawMaterials", kind: "Raw material", href: "/inventory" },
-  { field: "byProducts", kind: "Byproduct", href: "/product-inventory" },
+  {
+    field: "products",
+    kind: "Product",
+    href: "/product-inventory",
+    nameOf: (row) => row.productName,
+  },
+  {
+    field: "rawMaterials",
+    kind: "Raw material",
+    href: "/inventory",
+    nameOf: (row) => row.rawMaterialName,
+  },
+  {
+    field: "byProducts",
+    kind: "Byproduct",
+    href: "/product-inventory",
+    nameOf: (row) => byProductLabel(row.byProductName, row.byProductKey),
+  },
 ];
-
-const outOfStockName = (row) =>
-  row.productName || row.rawMaterialName || row.byProductName || "—";
 
 /**
  * GET /dashboard/out-of-stock -> one flat list. The endpoint returns three
@@ -122,16 +138,11 @@ const outOfStockName = (row) =>
  */
 export function normalizeOutOfStock(res) {
   const d = body(res);
-  return OUT_OF_STOCK_GROUPS.flatMap(({ field, kind, href }) => {
+  return OUT_OF_STOCK_GROUPS.flatMap(({ field, kind, href, nameOf }) => {
     const rows = Array.isArray(d[field]) ? d[field] : [];
     return rows.map((row, i) => ({
       key: `${field}-${row._id ?? i}`,
-      // A byproduct is only identifiable with its source material — the same
-      // name comes off several sheets, same as in the sales picker.
-      name:
-        field === "byProducts" && row.rawMaterialName
-          ? `${outOfStockName(row)} (${row.rawMaterialName})`
-          : outOfStockName(row),
+      name: nameOf(row) || "—",
       kind,
       href,
     }));

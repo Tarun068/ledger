@@ -74,7 +74,7 @@ const EMPTY_SUMMARY = {
 function saleItemsLabel(sale) {
   const names = [
     ...sale.products.map((p) => p.name),
-    ...sale.byProducts.map((b) => byProductLabel(b.name, b.rawMaterialName)),
+    ...sale.byProducts.map((b) => byProductLabel(b.name, b.byProductKey)),
   ].filter(Boolean);
   if (!names.length) return "—";
   return names.length === 1

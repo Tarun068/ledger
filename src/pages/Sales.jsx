@@ -195,8 +195,11 @@ function SaleLines({ sale, onOpen }) {
           first.kind === "product" ? "bg-[#1E4D96]" : "bg-violet-500"
         }`}
       />
+      {/* On a card it takes whatever the pill leaves. In the table it's capped
+          to keep the column narrow, with room for "Khuniya (120 M4B OUT)": the
+          end of the key is what tells two of them apart. */}
       <span
-        className="max-w-[7rem] truncate font-medium text-slate-700 2xl:max-w-[12rem]"
+        className="min-w-0 truncate font-medium text-slate-700 xl:max-w-[9rem] 2xl:max-w-[12rem]"
         title={first.label}
       >
         {first.label}
@@ -209,7 +212,7 @@ function SaleLines({ sale, onOpen }) {
             e.stopPropagation();
             onOpen();
           }}
-          className="-my-2 rounded-md bg-blue-50 px-2 py-2 text-[11px] font-semibold text-[#1E4D96] transition-colors hover:bg-blue-100"
+          className="-my-2 shrink-0 rounded-md bg-blue-50 px-2 py-2 text-[11px] font-semibold text-[#1E4D96] transition-colors hover:bg-blue-100"
         >
           +{rest.length} more
         </button>
@@ -402,14 +405,14 @@ export default function Sales() {
         const raw = byProductRes.value;
         const rows = raw.map((b) => ({
           id: b.byProductInventoryId ?? b._id ?? b.id ?? "",
-          // Shown as "Khuniya (12X120K M8)" so the source material is visible
-          // in the picker and on the chip once it's added.
-          name: byProductLabel(b.byProductName, b.rawMaterialName),
+          // Shown as "Khuniya (120K M8)" so the right one can be told apart in
+          // the picker and on the chip once it's added.
+          name: byProductLabel(b.byProductName, b.byProductKey),
           totalQtyGm: b.totalQty ?? 0,
         }));
         const sellable = rows.filter((b) => b.id && b.name);
-        // Labels already carry the source; this only numbers a label that
-        // still repeats, so every byproduct stays pickable.
+        // Labels already carry the key; this only numbers a label that still
+        // repeats, so every byproduct stays pickable.
         setByProducts(withUniqueNames(sellable));
 
         if (raw.length && !sellable.length) {

@@ -6,14 +6,21 @@ import { todayISO } from "../utils/party";
 import { kgToGm, gmToKg } from "../utils/units";
 import { numericText } from "../utils/text";
 import { BYPRODUCT_OPTIONS } from "../utils/byproducts";
+import { byProductLabel, withUniqueNames } from "../utils/sales";
 import {
+  cutFromByProduct,
   emptyProductionEntry,
   emptyBalancePatta,
   emptyByproduct,
+  entryPattas,
   isBlankEntry,
+  totalGm,
+  typed,
+  usageParts,
 } from "../utils/production";
 import {
   GetRawMaterials,
+  GetByProducts,
   createProduction,
   updateProduction,
   getProductionById,
@@ -23,7 +30,7 @@ import {
 
 /**
  * The drawer form: one entry per product, each a complete production with its
- * own sheet, type and date, saved as its own record.
+ * own source, type and date, saved as its own record.
  */
 function emptyProductionForm() {
   return {
@@ -45,6 +52,12 @@ function isoToDateInput(iso) {
   const pad = (n) => String(n).padStart(2, "0");
   return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
 }
+
+/** An id field, whether the API sent the bare id or the populated record. */
+const idOf = (v) => (typeof v === "object" ? v?._id : v) ?? "";
+
+/** The weight typed in by hand on a saved run, or null if there was none. */
+const manualGmOf = (d) => d.rawMaterialQty ?? d.sourceQty ?? null;
 
 function balancePattaToForm(bp) {
   return {
@@ -79,15 +92,18 @@ function byproductToForm(bp) {
  * PUT still updates one record at a time, so an edit is always one entry.
  */
 function productionToForm(d) {
-  const rmId =
-    typeof d.rawMaterialId === "object"
-      ? d.rawMaterialId?._id
-      : d.rawMaterialId;
   const pattas = balancePattasOf(d);
+  const manualGm = manualGmOf(d);
   return {
     entries: [
       emptyProductionEntry({
-        rawMaterialId: rmId ?? "",
+        // Runs from before there was a choice came off a sheet, and their
+        // waste was always taken out.
+        sourceType: d.sourceType ?? "raw_material",
+        wasteDirection: d.wasteDirection ?? "reduce",
+        rawMaterialId: idOf(d.rawMaterialId),
+        byProductInventoryId: idOf(d.byProductInventoryId),
+        manualWeight: manualGm != null ? gmToKg(manualGm) : "",
         // Null on runs recorded before the field existed; the drawer then asks
         // for one, which backfills it on save.
         productionType: d.productionType ?? "",
@@ -116,11 +132,16 @@ function productionToForm(d) {
  * One drawer entry -> a single production body (one item of POST's
  * `productions`, or PUT's body).
  *
- * `balancePattas` is always sent, even empty: on an edit, leaving it out would
- * read as "don't touch these" and a deliberately removed offcut would outlive
- * its deletion.
+ * On an edit, leaving a field out reads as "don't touch this". So `isEdit`
+ * spells out what was cleared, with null or an empty list. Otherwise a product,
+ * manual weight or offcut that was deliberately removed would still be on the
+ * run after saving, and still be coming out of the source's stock.
  */
-function buildEntryPayload(entry) {
+function buildEntryPayload(entry, { isEdit = false } = {}) {
+  const fromByProduct = cutFromByProduct(entry);
+  // What a blank field is sent as. JSON drops undefined, so a new run simply
+  // doesn't mention it.
+  const blank = isEdit ? null : undefined;
   const byProducts = (entry.byproducts || [])
     .map((b) => ({
       ...(b._id ? { _id: b._id } : {}),
@@ -129,7 +150,7 @@ function buildEntryPayload(entry) {
     }))
     .filter((b) => b.byProductName && b.qty > 0);
 
-  // productSize / productQty are an optional PAIR — omit both on a byproduct-only
+  // productSize / productQty are an optional PAIR — blank both on a byproduct-only
   // run rather than sending "" and 0, which would read as "size set, quantity
   // missing" to the API. productBundles is independent: the backend stores it on
   // the production record only and no longer requires it alongside the pair.
@@ -141,7 +162,7 @@ function buildEntryPayload(entry) {
   // the drawer blocks submit on them — so only blank rows are dropped here.
   // Just { size, qty }: unlike byproducts, PUT replaces the whole list, so
   // there are no row ids to sync against.
-  const balancePattas = (entry.balancePattas || [])
+  const balancePattas = entryPattas(entry)
     .map((b) => ({
       size: numericText(b.size),
       qty: kgToGm(b.qty),
@@ -149,16 +170,23 @@ function buildEntryPayload(entry) {
     .filter((b) => Number(b.size) > 0 && b.qty > 0);
 
   return {
-    rawMaterialId: entry.rawMaterialId,
+    sourceType: entry.sourceType,
+    ...(fromByProduct
+      ? { byProductInventoryId: entry.byProductInventoryId }
+      : { rawMaterialId: entry.rawMaterialId }),
+    // The manual weight: exactly this comes out of the source, a byproduct
+    // included. Without it the API adds the weight up from the items.
+    rawMaterialQty: typed(entry.manualWeight)
+      ? kgToGm(entry.manualWeight)
+      : blank,
     productionType: entry.productionType,
-    ...(hasProduct
-      ? { productSize: size, productQty: kgToGm(entry.howMany) }
-      : {}),
-    ...(Number(entry.productBundles) > 0
-      ? { productBundles: Number(entry.productBundles) }
-      : {}),
-    balancePattas,
+    productSize: hasProduct ? size : blank,
+    productQty: hasProduct ? kgToGm(entry.howMany) : blank,
+    productBundles: Number(entry.productBundles) || blank,
+    // A new run cut from a byproduct can't have any, so it doesn't mention them.
+    balancePattas: fromByProduct && !isEdit ? undefined : balancePattas,
     wasteQty: kgToGm(entry.wasteQty),
+    wasteDirection: entry.wasteDirection,
     productionDate: dateToISO(entry.productionDate),
     byProducts,
   };
@@ -173,11 +201,33 @@ function buildCreatePayload(form) {
   return {
     productions: form.entries
       .filter((e) => !isBlankEntry(e))
-      .map(buildEntryPayload),
+      .map((e) => buildEntryPayload(e)),
   };
 }
 
-/* ---------------------------------- sheets --------------------------------- */
+/* --------------------------- sheets and byproducts -------------------------- */
+
+/** Every row of a paginated inventory list, not just its first page. */
+async function fetchAllRows(fetchFn, key) {
+  const rowsOf = (res) => {
+    const d = res?.data?.data ?? {};
+    return Array.isArray(d) ? d : (d[key] ?? []);
+  };
+  const first = await fetchFn({ page: 1, limit: 100 });
+  const all = [...rowsOf(first)];
+  const pages = Math.min(first?.data?.meta?.pagination?.totalPages ?? 1, 20);
+  if (pages > 1) {
+    const rest = await Promise.all(
+      Array.from({ length: pages - 1 }, (_, i) =>
+        fetchFn({ page: i + 2, limit: 100 })
+          .then(rowsOf)
+          .catch(() => []),
+      ),
+    );
+    rest.forEach((rows) => all.push(...rows));
+  }
+  return all;
+}
 
 function toSheet(s) {
   return {
@@ -192,34 +242,69 @@ function toSheet(s) {
 }
 
 /**
- * The sheet a saved run was cut from. If it isn't in the loaded list (past the
- * page cap, say) the edit would open with an empty Select Sheet — this puts
- * its own sheet back on the list for that edit.
+ * A byproduct in the same shape as a sheet, so the drawer can treat the two
+ * alike. It has no size of its own. Its key is already point + grade ("120P
+ * M5"), which is what a product cut from it is named with.
  */
-function sheetFromProduction(d) {
-  const rm = typeof d.rawMaterialId === "object" ? d.rawMaterialId : null;
-  const id = rm?._id ?? d.rawMaterialId;
-  if (!id) return null;
-  const sheet = toSheet({
-    ...(rm ?? {}),
-    _id: id,
-    rawMaterialName: rm?.rawMaterialName ?? d.rawMaterialName,
-  });
-  return sheet.name ? sheet : null;
+function toByProductSource(b) {
+  return {
+    id: b._id ?? b.id,
+    name: byProductLabel(b.byProductName, b.byProductKey),
+    size: "",
+    point: b.byProductKey ?? "",
+    grade: "",
+    totalQtyGm: b.totalQty ?? 0,
+  };
 }
 
 /**
- * Grams a saved run took out of its sheet: the product, its byproducts, the
- * balance patta returned at a new size, and the waste. Editing that run frees
- * all of it again, which is what makes the sheet's remaining weight add up.
+ * What a saved run was cut from, as { type, source }. If it isn't in the
+ * loaded list (past the page cap, say) the edit would open with nothing
+ * picked — this puts its own source back on the list for that edit.
+ */
+function sourceFromProduction(d) {
+  const type = d.sourceType ?? "raw_material";
+  let source;
+  if (type === "by_product") {
+    source = toByProductSource({
+      _id: idOf(d.byProductInventoryId),
+      byProductName: d.sourceByProductName,
+      byProductKey: d.sourceByProductKey,
+    });
+  } else {
+    const rm = typeof d.rawMaterialId === "object" ? d.rawMaterialId : null;
+    source = toSheet({
+      ...(rm ?? {}),
+      _id: idOf(d.rawMaterialId),
+      rawMaterialName: rm?.rawMaterialName ?? d.rawMaterialName,
+    });
+  }
+  return source.id && source.name ? { type, source } : null;
+}
+
+/** `list`, plus the edited run's own source when it's this type and missing. */
+const withEditSource = (list, type, edit) =>
+  edit?.type !== type || list.some((s) => s.id === edit.source.id)
+    ? list
+    : [...list, edit.source];
+
+/**
+ * Grams a saved run took out of its source. Editing that run frees all of it
+ * again, which is what makes the remaining weight add up. The API reports the
+ * figure; where it doesn't, it's worked out by the same rule.
  */
 function consumedGm(d) {
-  const byProducts = Array.isArray(d.byProducts) ? d.byProducts : [];
-  return (
-    (Number(d.productQty) || 0) +
-    byProducts.reduce((sum, b) => sum + (Number(b.qty) || 0), 0) +
-    balancePattasOf(d).reduce((sum, b) => sum + (Number(b.qty) || 0), 0) +
-    (Number(d.wasteQty) || 0)
+  if (d.sourceConsumedQty != null) return Number(d.sourceConsumedQty) || 0;
+  const sum = (rows) => rows.reduce((t, r) => t + (Number(r.qty) || 0), 0);
+  return totalGm(
+    usageParts({
+      manualGm: manualGmOf(d),
+      productGm: Number(d.productQty) || 0,
+      byProductsGm: sum(Array.isArray(d.byProducts) ? d.byProducts : []),
+      balanceGm: sum(balancePattasOf(d)),
+      wasteGm: Number(d.wasteQty) || 0,
+      wasteDirection: d.wasteDirection,
+    }),
   );
 }
 
@@ -227,12 +312,13 @@ function consumedGm(d) {
 
 export default function Product() {
   const [sheets, setSheets] = useState([]);
-  // The sheet an edited run was cut from, when it's missing from the loaded
-  // list. Held apart from `sheets` so that a refresh can't drop it and so it
-  // never leaks into the next Add.
-  const [editSheet, setEditSheet] = useState(null);
-  // { sheetId, gm } — what the run being edited already took out of its sheet.
-  const [sheetCredit, setSheetCredit] = useState(null);
+  const [byProducts, setByProducts] = useState([]);
+  // What an edited run was cut from ({ type, source }), for when it's missing
+  // from the loaded lists. Held apart from them so that a refresh can't drop
+  // it and so it never leaks into the next Add.
+  const [editSource, setEditSource] = useState(null);
+  // { id, gm } — what the run being edited already took out of its source.
+  const [sourceCredit, setSourceCredit] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mode, setMode] = useState("add");
   const [editingId, setEditingId] = useState(null);
@@ -241,82 +327,71 @@ export default function Product() {
   const [reloadKey, setReloadKey] = useState(0);
 
   /**
-   * Every sheet, out-of-stock ones included: the drawer resolves an edit's
-   * saved sheet from this list, but its Select Sheet only OFFERS the ones with
-   * stock left.
+   * Every sheet and byproduct, out-of-stock ones included: the drawer resolves
+   * an edit's saved source from these lists, but its pickers only OFFER the
+   * ones with stock left.
    *
    * Every production changes these weights, so this is re-run after each save
    * and delete rather than loaded once — a cached list would keep showing the
-   * pre-production weight until the page was reloaded.
+   * pre-production weight until the page was reloaded. The two load side by
+   * side, so one failing or being slow doesn't hold up the other.
    */
-  const loadSheets = useCallback(async () => {
-    const rmOf = (res) => {
-      const d = res?.data?.data ?? {};
-      return Array.isArray(d) ? d : (d.rawMaterials ?? []);
-    };
-    try {
-      const query = { limit: 100 };
-      const first = await GetRawMaterials({ ...query, page: 1 });
-      const all = [...rmOf(first)];
-      const pages = Math.min(
-        first?.data?.meta?.pagination?.totalPages ?? 1,
-        20,
-      );
-      if (pages > 1) {
-        const rest = await Promise.all(
-          Array.from({ length: pages - 1 }, (_, i) =>
-            GetRawMaterials({ ...query, page: i + 2 })
-              .then(rmOf)
-              .catch(() => []),
+  const loadSources = useCallback(() => {
+    fetchAllRows(GetRawMaterials, "rawMaterials")
+      .then((rows) =>
+        setSheets(rows.map(toSheet).filter((s) => s.id && s.name)),
+      )
+      .catch(() => toast.error("Couldn't load sheets"));
+    fetchAllRows(GetByProducts, "byProducts")
+      .then((rows) =>
+        // The picker matches by name, so a repeated one has to be told apart.
+        setByProducts(
+          withUniqueNames(
+            rows.map(toByProductSource).filter((b) => b.id && b.name),
           ),
-        );
-        rest.forEach((arr) => all.push(...arr));
-      }
-      setSheets(all.map(toSheet).filter((s) => s.id && s.name));
-    } catch {
-      toast.error("Couldn't load sheets");
-    }
+        ),
+      )
+      .catch(() => toast.error("Couldn't load byproducts"));
   }, []);
 
   useEffect(() => {
-    // Legitimate data-fetch on mount — same exemption the list pages take.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadSheets();
-  }, [loadSheets]);
+    loadSources();
+  }, [loadSources]);
 
   const sheetOptions = useMemo(
-    () =>
-      !editSheet || sheets.some((s) => s.id === editSheet.id)
-        ? sheets
-        : [...sheets, editSheet],
-    [sheets, editSheet],
+    () => withEditSource(sheets, "raw_material", editSource),
+    [sheets, editSource],
+  );
+  const byProductOptions = useMemo(
+    () => withEditSource(byProducts, "by_product", editSource),
+    [byProducts, editSource],
   );
 
   function openAdd() {
     setMode("add");
     setEditingId(null);
-    setEditSheet(null);
-    setSheetCredit(null);
+    setEditSource(null);
+    setSourceCredit(null);
     setForm(emptyProductionForm());
     setDrawerOpen(true);
-    // Another member may have cut from these sheets since the page loaded.
-    loadSheets();
+    // Another member may have cut from these since the page loaded.
+    loadSources();
   }
 
   async function openEdit(id) {
     try {
       const res = await getProductionById(id);
       const d = res?.data?.data ?? res?.data ?? {};
-      const own = sheetFromProduction(d);
-      setEditSheet(own);
-      // This run's own consumption is already out of the sheet's stock, so the
+      const own = sourceFromProduction(d);
+      setEditSource(own);
+      // This run's own consumption is already out of the source's stock, so the
       // drawer adds it back before working out what is left to allocate.
-      setSheetCredit(own ? { sheetId: own.id, gm: consumedGm(d) } : null);
+      setSourceCredit(own ? { id: own.source.id, gm: consumedGm(d) } : null);
       setForm(productionToForm(d));
       setMode("edit");
       setEditingId(id);
       setDrawerOpen(true);
-      loadSheets();
+      loadSources();
     } catch (err) {
       toast.error(err?.response?.data?.message || "Couldn't load production");
     }
@@ -331,13 +406,16 @@ export default function Product() {
         const n = payload.productions.length;
         toast.success(n > 1 ? `${n} products added` : "Product added");
       } else {
-        await updateProduction(editingId, buildEntryPayload(form.entries[0]));
+        await updateProduction(
+          editingId,
+          buildEntryPayload(form.entries[0], { isEdit: true }),
+        );
         toast.success("Production updated");
       }
       setDrawerOpen(false);
       setReloadKey((k) => k + 1);
-      // The run just changed how much of its sheet is left.
-      loadSheets();
+      // The run just changed how much of its source is left.
+      loadSources();
     } catch (err) {
       toast.error(err?.response?.data?.message || "Couldn't save production");
     } finally {
@@ -351,7 +429,7 @@ export default function Product() {
         <ProductionRecords
           onEdit={openEdit}
           onAddProduct={openAdd}
-          onDeleted={loadSheets}
+          onDeleted={loadSources}
           reloadKey={reloadKey}
         />
       </div>
@@ -362,7 +440,8 @@ export default function Product() {
         formState={form}
         setFormState={setForm}
         sheets={sheetOptions}
-        sheetCredit={sheetCredit}
+        byProducts={byProductOptions}
+        sourceCredit={sourceCredit}
         saving={saving}
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
