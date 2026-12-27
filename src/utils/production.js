@@ -70,6 +70,32 @@ export function usageParts({
 
 export const totalGm = (parts) => parts.reduce((sum, p) => sum + p.gm, 0);
 
+// Case and spacing don't tell two stock rows apart, as in the API's slugs.
+const rowText = (s) =>
+  String(s ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "-");
+
+/**
+ * Identifies the stock row a byproduct is kept in. The API keeps one per name
+ * and key, and a byproduct takes the key (point + grade) of whatever it's cut
+ * from. So Scrap left over from cutting "Scrap (120P M5)" goes back into that
+ * same row.
+ */
+export const byProductRow = (name, key) => `${rowText(name)}|${rowText(key)}`;
+
+/**
+ * The same for a sheet or balance patta, which the API keeps by full name. A
+ * patta is named with its size and its sheet's point and grade, so one of the
+ * sheet's own size goes back into that sheet's stock.
+ */
+export const sheetRow = (name) => rowText(name);
+
+/** Grams of `made`, a list of { row, gm }, that go into `source`'s own stock. */
+export const gmInto = (source, made) =>
+  made.reduce((sum, m) => (m.row === source.row ? sum + m.gm : sum), 0);
+
 /* --------------------------- drawer form entries --------------------------- */
 
 export const emptyByproduct = () => ({ name: "", customName: "", qty: "" });
@@ -92,7 +118,7 @@ export function emptyProductionEntry(overrides = {}) {
     sourceType: "raw_material",
     rawMaterialId: "",
     byProductInventoryId: "",
-    manualWeight: "", // kg -> rawMaterialQty; blank = worked out from the items
+    manualWeight: "", // kg -> sourceQty; blank = worked out from the items
     // Required by the API, and left unset on purpose — a run is genuinely
     // single, double or triple line, so defaulting would quietly record a
     // guess. The drawer blocks submit until it's chosen.

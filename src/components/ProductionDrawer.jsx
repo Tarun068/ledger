@@ -2,19 +2,27 @@ import { useEffect, useId, useRef, useState } from "react";
 import { X, Trash2, Check, Plus, Minus, ChevronRight } from "lucide-react";
 import InfoTip from "./InfoTip";
 import SearchableSelect from "./SearchableSelect";
-import { joinWithAnd, sentenceCase, decimalInput } from "../utils/text";
+import {
+  joinWithAnd,
+  sentenceCase,
+  decimalInput,
+  numericText,
+} from "../utils/text";
 import { gmToKgDisplay, kgToGm } from "../utils/units";
 import { BYPRODUCT_OPTIONS } from "../utils/byproducts";
 import {
   PRODUCTION_TYPES,
   SOURCE_TYPES,
   WASTE_DIRECTIONS,
+  byProductRow,
   cutFromByProduct,
   emptyProductionEntry,
   emptyBalancePatta,
   emptyByproduct,
   entryPattas,
+  gmInto,
   isBlankEntry,
+  sheetRow,
   sourceIdOf,
   totalGm,
   typed,
@@ -53,10 +61,15 @@ const cutName = (size, source) =>
         .toUpperCase()
     : "";
 
+/** "120P M5" — the key byproducts cut from `source` go into stock under. */
+const cutKey = (source) =>
+  [source?.point, source?.grade].filter(Boolean).join(" ");
+
 /**
  * Everything the drawer needs to know about one product entry: which fields to
- * outline, what it takes out of its source, and the first thing stopping it
- * from saving (`problem`), mirroring the API's rules for a production.
+ * outline, what it takes out of its source, what it adds to other stock, and
+ * the first thing stopping it from saving (`problem`), mirroring the API's
+ * rules for a production.
  *
  * "Entered" means typed into at all — a 0 counts as entered, so the pairing
  * rules and the greater-than-zero rules stay separate complaints rather than a
@@ -103,7 +116,8 @@ function checkEntry(e, { source, maxSize }) {
       duplicate: sizeIn && sizeCounts.get(Number(b.size)) > 1,
       sizeBad: notPositive(b.size),
       qtyBad: notPositive(b.qty),
-      name: cutName(b.size, source),
+      // Tidied the way it's saved, so "10." reads as the 10 it goes in as.
+      name: cutName(numericText(b.size), source),
     };
   });
   const balanceHalfDone = balanceRows.some((r) => r.halfDone);
@@ -129,16 +143,28 @@ function checkEntry(e, { source, maxSize }) {
   ).length;
 
   const balanceGm = sumGm(pattas);
-  // What saving this entry takes out of its source. A byproduct row with no
-  // name isn't saved, so it isn't counted either.
+  // A byproduct row with no name isn't saved, so it isn't counted either.
+  const named = byproducts.filter((b) => byproductName(b));
+  // What saving this entry takes out of its source, and what it adds to which
+  // stock: byproducts to byproducts, balance pattas to raw material.
   const usage = usageParts({
     manualGm: manualSet ? kgToGm(e.manualWeight) : null,
     productGm: kgToGm(e.howMany),
-    byProductsGm: sumGm(byproducts.filter((b) => byproductName(b))),
+    byProductsGm: sumGm(named),
     balanceGm,
     wasteGm: kgToGm(e.wasteQty),
     wasteDirection: e.wasteDirection,
   });
+  const made = [
+    ...named.map((b) => ({
+      row: byProductRow(byproductName(b), cutKey(source)),
+      gm: kgToGm(b.qty),
+    })),
+    ...pattas.map((b, i) => ({
+      row: sheetRow(balanceRows[i].name),
+      gm: kgToGm(b.qty),
+    })),
+  ];
 
   // Once a card has something to save, a missing source or type is the reason
   // it can't be — flag it rather than leave a silently disabled button.
@@ -187,6 +213,7 @@ function checkEntry(e, { source, maxSize }) {
     balanceCount,
     byproductCount,
     usage,
+    made,
     productName:
       sizeEntered && !sizeNotPositive ? cutName(e.productSize, source) : "",
     // A balance-patta mistake keeps the extras section open so it can't hide.
@@ -534,7 +561,9 @@ function EntryCard({
                   text={
                     creditGm > 0
                       ? `In kg. Includes the ${gmToKgDisplay(creditGm)} kg this run currently uses, which is freed up when you save it again.`
-                      : "This value is in kg."
+                      : creditGm < 0
+                        ? `In kg. Leaves out the ${gmToKgDisplay(-creditGm)} kg this run added, which is taken back out when you save it again.`
+                        : "This value is in kg."
                   }
                 />
               </div>
@@ -544,7 +573,7 @@ function EntryCard({
           <div>
             <Field
               label="Manual Weight (In kg)"
-              info={`Optional. Enter the weight this run really used, and exactly that comes out of the ${noun}'s stock. Left blank, it's added up from what you enter below.`}
+              info={`Optional. Enter the full weight taken for this run, leftovers included, and exactly that comes out of the ${noun}'s stock. Left blank, it's added up from what you enter below.`}
             >
               <input
                 inputMode="decimal"
@@ -915,7 +944,9 @@ function EntryCard({
  * parent converts to grams.
  *
  * `sheets` and `byProducts` share one shape: { id, name, size, point, grade,
- * totalQtyGm }.
+ * totalQtyGm, row }. `row` is what byproducts and balance pattas made here are
+ * matched against, to tell when they go back into that same stock. A byproduct
+ * also has its `byProductName`.
  */
 export default function ProductionDrawer({
   open,
@@ -924,8 +955,10 @@ export default function ProductionDrawer({
   setFormState,
   sheets = [],
   byProducts = [],
-  // { id, gm } on an edit: what this run already took out of that source.
-  sourceCredit = null,
+  // On an edit, what this run has already done to stock: { sourceId, usedGm,
+  // made }, `made` being the byproducts and balance pattas it added, each as
+  // { row, gm }.
+  savedRun = null,
   saving,
   onClose,
   onSubmit,
@@ -992,12 +1025,15 @@ export default function ProductionDrawer({
     }));
 
   // ── Sources (sheets and byproducts) ─────────────────────────────────────
-  // On an edit the source's stock already has this run deducted, so re-saving
-  // it unchanged would read as overdrawing it. Add its own consumption back to
-  // get what this run actually has to work with — but only while it is still
-  // cut from the source it was saved against.
+  // On an edit the stock figures already include this run, so re-saving it
+  // unchanged would read as cutting it twice. Undo it to get what it really has
+  // to work with: what it used goes back to the source it was saved against,
+  // and what it added comes back out of the stock it went into.
   const creditFor = (source) =>
-    sourceCredit && source?.id === sourceCredit.id ? sourceCredit.gm : 0;
+    source && savedRun
+      ? (source.id === savedRun.sourceId ? savedRun.usedGm : 0) -
+        gmInto(source, savedRun.made)
+      : 0;
   const availableFor = (source) =>
     source ? source.totalQtyGm + creditFor(source) : 0;
   // Null for a byproduct, which has no size: the API doesn't limit those.
@@ -1041,6 +1077,16 @@ export default function ProductionDrawer({
       if (same) same.gm += p.gm;
       else row.parts.push({ ...p });
     });
+  });
+  // What's made here can go into one of those same stocks: Scrap left over from
+  // cutting that Scrap, or a balance patta of the sheet's own size. It counts as
+  // used above, so put it back.
+  const made = cards.flatMap((c) => (c.source ? c.check.made : []));
+  sourceUsage.forEach(({ source, parts }) => {
+    const gm = gmInto(source, made);
+    if (!gm) return;
+    const what = source.byProductName ?? "balance patta";
+    parts.push({ label: `${what} added back`, gm: -gm });
   });
 
   const numbered = entries.length > 1;

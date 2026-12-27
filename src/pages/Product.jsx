@@ -8,12 +8,14 @@ import { numericText } from "../utils/text";
 import { BYPRODUCT_OPTIONS } from "../utils/byproducts";
 import { byProductLabel, withUniqueNames } from "../utils/sales";
 import {
+  byProductRow,
   cutFromByProduct,
   emptyProductionEntry,
   emptyBalancePatta,
   emptyByproduct,
   entryPattas,
   isBlankEntry,
+  sheetRow,
   totalGm,
   typed,
   usageParts,
@@ -56,8 +58,12 @@ function isoToDateInput(iso) {
 /** An id field, whether the API sent the bare id or the populated record. */
 const idOf = (v) => (typeof v === "object" ? v?._id : v) ?? "";
 
-/** The weight typed in by hand on a saved run, or null if there was none. */
-const manualGmOf = (d) => d.rawMaterialQty ?? d.sourceQty ?? null;
+/**
+ * The weight typed in by hand on a saved run, or null if there was none.
+ * `rawMaterialQty` is the old name for it, read in case a run saved under that
+ * name comes back with nothing else.
+ */
+const manualGmOf = (d) => d.sourceQty ?? d.rawMaterialQty ?? null;
 
 function balancePattaToForm(bp) {
   return {
@@ -176,9 +182,7 @@ function buildEntryPayload(entry, { isEdit = false } = {}) {
       : { rawMaterialId: entry.rawMaterialId }),
     // The manual weight: exactly this comes out of the source, a byproduct
     // included. Without it the API adds the weight up from the items.
-    rawMaterialQty: typed(entry.manualWeight)
-      ? kgToGm(entry.manualWeight)
-      : blank,
+    sourceQty: typed(entry.manualWeight) ? kgToGm(entry.manualWeight) : blank,
     productionType: entry.productionType,
     productSize: hasProduct ? size : blank,
     productQty: hasProduct ? kgToGm(entry.howMany) : blank,
@@ -230,14 +234,17 @@ async function fetchAllRows(fetchFn, key) {
 }
 
 function toSheet(s) {
+  const name =
+    s.rawMaterialName || [s.size, s.point, s.grade].filter(Boolean).join(" ");
   return {
     id: s._id ?? s.id,
-    name:
-      s.rawMaterialName || [s.size, s.point, s.grade].filter(Boolean).join(" "),
+    name,
     size: s.size ?? "",
     point: s.point ?? "",
     grade: s.grade ?? "",
     totalQtyGm: s.totalQty ?? 0,
+    // For spotting a balance patta that goes back into this stock.
+    row: sheetRow(name),
   };
 }
 
@@ -254,6 +261,9 @@ function toByProductSource(b) {
     point: b.byProductKey ?? "",
     grade: "",
     totalQtyGm: b.totalQty ?? 0,
+    // The same, for a byproduct of the run.
+    byProductName: b.byProductName ?? "",
+    row: byProductRow(b.byProductName, b.byProductKey),
   };
 }
 
@@ -289,9 +299,8 @@ const withEditSource = (list, type, edit) =>
     : [...list, edit.source];
 
 /**
- * Grams a saved run took out of its source. Editing that run frees all of it
- * again, which is what makes the remaining weight add up. The API reports the
- * figure; where it doesn't, it's worked out by the same rule.
+ * Grams a saved run took out of its source. The API reports the figure; where
+ * it doesn't, it's worked out by the same rule.
  */
 function consumedGm(d) {
   if (d.sourceConsumedQty != null) return Number(d.sourceConsumedQty) || 0;
@@ -308,6 +317,31 @@ function consumedGm(d) {
   );
 }
 
+/**
+ * What a saved run has already done to stock: the grams taken out of its
+ * source, and the byproducts and balance pattas it added. Saving it again
+ * undoes all of that first, so the drawer has to as well or the remaining
+ * weight won't add up.
+ */
+function savedEffect(d) {
+  return {
+    sourceId: idOf(
+      d.sourceType === "by_product" ? d.byProductInventoryId : d.rawMaterialId,
+    ),
+    usedGm: consumedGm(d),
+    made: [
+      ...(Array.isArray(d.byProducts) ? d.byProducts : []).map((b) => ({
+        row: byProductRow(b.byProductName, b.byProductKey),
+        gm: Number(b.qty) || 0,
+      })),
+      ...balancePattasOf(d).map((b) => ({
+        row: sheetRow(b.rawMaterialName),
+        gm: Number(b.qty) || 0,
+      })),
+    ],
+  };
+}
+
 /* ----------------------------------- page ---------------------------------- */
 
 export default function Product() {
@@ -317,8 +351,8 @@ export default function Product() {
   // from the loaded lists. Held apart from them so that a refresh can't drop
   // it and so it never leaks into the next Add.
   const [editSource, setEditSource] = useState(null);
-  // { id, gm } — what the run being edited already took out of its source.
-  const [sourceCredit, setSourceCredit] = useState(null);
+  // What the run being edited has already done to stock (see savedEffect).
+  const [savedRun, setSavedRun] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mode, setMode] = useState("add");
   const [editingId, setEditingId] = useState(null);
@@ -371,7 +405,7 @@ export default function Product() {
     setMode("add");
     setEditingId(null);
     setEditSource(null);
-    setSourceCredit(null);
+    setSavedRun(null);
     setForm(emptyProductionForm());
     setDrawerOpen(true);
     // Another member may have cut from these since the page loaded.
@@ -382,11 +416,8 @@ export default function Product() {
     try {
       const res = await getProductionById(id);
       const d = res?.data?.data ?? res?.data ?? {};
-      const own = sourceFromProduction(d);
-      setEditSource(own);
-      // This run's own consumption is already out of the source's stock, so the
-      // drawer adds it back before working out what is left to allocate.
-      setSourceCredit(own ? { id: own.source.id, gm: consumedGm(d) } : null);
+      setEditSource(sourceFromProduction(d));
+      setSavedRun(savedEffect(d));
       setForm(productionToForm(d));
       setMode("edit");
       setEditingId(id);
@@ -441,7 +472,7 @@ export default function Product() {
         setFormState={setForm}
         sheets={sheetOptions}
         byProducts={byProductOptions}
-        sourceCredit={sourceCredit}
+        savedRun={savedRun}
         saving={saving}
         onClose={() => setDrawerOpen(false)}
         onSubmit={handleSave}
