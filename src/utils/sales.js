@@ -21,15 +21,15 @@ export function paymentTypeLabel(value) {
 }
 
 /**
- * How a byproduct reads everywhere it's picked or listed: "Khuniya (10X120P M5)".
- * The same byproduct name can come off different raw materials, so the source
- * is what tells two otherwise identical entries apart.
+ * How a byproduct reads everywhere it's picked or listed: "Khuniya (120P M5)".
+ * The same byproduct name has a stock row for each `byProductKey` (point +
+ * grade), so the key in brackets is what tells them apart.
  */
-export function byProductLabel(name, rawMaterialName) {
+export function byProductLabel(name, key) {
   const base = (name || "").trim();
-  const from = (rawMaterialName || "").trim();
-  if (!base) return from ? `(${from})` : "";
-  return from ? `${base} (${from})` : base;
+  const detail = (key || "").trim();
+  if (!base) return detail ? `(${detail})` : "";
+  return detail ? `${base} (${detail})` : base;
 }
 
 /**
@@ -39,7 +39,7 @@ export function byProductLabel(name, rawMaterialName) {
  * couldn't both be picked: choosing the second "10X19 M5" always took the
  * first, wrong product and wrong stock. Products do repeat, because the same
  * size can be cut from two sheets. A repeated name gets its source sheet in
- * brackets, the way byproducts always show theirs ("10X19 M5 (10X19P M5)"),
+ * brackets, the way byproducts always show their key ("10X19 M5 (10X19P M5)"),
  * and anything still repeated after that is numbered ("#2"). Names that were
  * unique are left exactly as they were.
  */
@@ -165,7 +165,7 @@ export function normalizeSale(raw) {
     id: idOf(b.byProductInventoryId),
     name: b.byProductName ?? "",
     slug: b.slug ?? "",
-    rawMaterialName: b.rawMaterialName ?? "",
+    byProductKey: b.byProductKey ?? "",
     quantity: b.quantity ?? 0,
   }));
 
@@ -190,8 +190,8 @@ export function normalizeSale(raw) {
 /**
  * A sale's products and byproducts as one ordered list. Products first, then
  * byproducts — each carrying its kind so a row can dot them, and byproducts
- * labelled with the material they came off. Shared by the Sales list (which
- * shows only the first line) and the items modal (which shows them all).
+ * labelled with their key. Shared by the Sales list (which shows only the
+ * first line) and the items modal (which shows them all).
  */
 export function saleLines(sale) {
   return [
@@ -204,7 +204,7 @@ export function saleLines(sale) {
     ...(sale.byProducts ?? []).map((b) => ({
       key: `b-${b.id || b.name}`,
       kind: "byproduct",
-      label: byProductLabel(b.name, b.rawMaterialName) || "—",
+      label: byProductLabel(b.name, b.byProductKey) || "—",
       quantity: b.quantity,
     })),
   ];
@@ -218,10 +218,10 @@ export function saleToForm(s) {
     qty: l.quantity != null ? gmToKg(l.quantity) : "",
   });
 
-  // Byproduct lines carry their source material, same as the picker does.
+  // Byproduct lines carry their key, same as the picker does.
   const toByProductLine = (l) => ({
     ...toLine(l),
-    name: byProductLabel(l.name, l.rawMaterialName),
+    name: byProductLabel(l.name, l.byProductKey),
   });
 
   return {
