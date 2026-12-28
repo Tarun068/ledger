@@ -74,20 +74,24 @@ const cutKey = (source) =>
  * "Entered" means typed into at all — a 0 counts as entered, so the pairing
  * rules and the greater-than-zero rules stay separate complaints rather than a
  * blank field and a 0 both reading as "missing".
+ *
+ * The product fields on an edit are the exception: there a 0 means "no
+ * product", the same as blank.
  */
-function checkEntry(e, { source, maxSize }) {
+function checkEntry(e, { source, maxSize, isEdit = false }) {
   // 0 is a real answer here ("take nothing") and the API accepts it, so the
   // only thing wrong it can hold is a stray "." with no digits.
   const manualSet = typed(e.manualWeight);
   const manualInvalid = manualSet && Number.isNaN(Number(e.manualWeight));
 
-  // productSize and productQty are optional but go together, and when neither
-  // is given at least one byproduct is required.
-  const sizeEntered = typed(e.productSize);
-  const qtyEntered = typed(e.howMany);
+  // productSize and productQty are optional but go together. A run can be saved
+  // with neither, and without any byproducts.
+  const entered = (v) => typed(v) && !(isEdit && Number(v) === 0);
+  const sizeEntered = entered(e.productSize);
+  const qtyEntered = entered(e.howMany);
   const productHalfDone = sizeEntered !== qtyEntered;
-  const sizeNotPositive = notPositive(e.productSize);
-  const qtyNotPositive = notPositive(e.howMany);
+  const sizeNotPositive = sizeEntered && notPositive(e.productSize);
+  const qtyNotPositive = qtyEntered && notPositive(e.howMany);
   const sizeNum = Number(e.productSize);
   const sizeInvalid =
     sizeEntered &&
@@ -132,8 +136,6 @@ function checkEntry(e, { source, maxSize }) {
     balanceRows.some((r) => r.qtyBad) && "balance patta quantity",
   ].filter(Boolean);
 
-  const hasProduct =
-    sizeEntered && qtyEntered && !sizeNotPositive && !qtyNotPositive;
   const byproducts = e.byproducts || [];
   const byproductCount = byproducts.filter(
     (b) => byproductName(b) && Number(b.qty) > 0,
@@ -195,9 +197,7 @@ function checkEntry(e, { source, maxSize }) {
                   ? "Each balance patta needs both a size and a quantity."
                   : balanceDuplicate
                     ? "Each balance patta size can only be used once. Merge the repeated rows."
-                    : !hasProduct && !byproductCount
-                      ? "Add a product, or at least one byproduct."
-                      : "";
+                    : "";
 
   return {
     sizeEntered,
@@ -1051,7 +1051,11 @@ export default function ProductionDrawer({
     const list = cutFromByProduct(e) ? byProducts : sheets;
     const source = list.find((s) => s.id === sourceIdOf(e)) || null;
     const maxSize = maxSizeFor(source);
-    return { source, maxSize, check: checkEntry(e, { source, maxSize }) };
+    return {
+      source,
+      maxSize,
+      check: checkEntry(e, { source, maxSize, isEdit: !isAdd }),
+    };
   });
   // Untouched cards are dropped on save — unless every card is untouched,
   // in which case the first one still has to be filled in.

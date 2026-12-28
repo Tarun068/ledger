@@ -156,12 +156,14 @@ function buildEntryPayload(entry, { isEdit = false } = {}) {
     }))
     .filter((b) => b.byProductName && b.qty > 0);
 
-  // productSize / productQty are an optional PAIR — blank both on a byproduct-only
-  // run rather than sending "" and 0, which would read as "size set, quantity
-  // missing" to the API. productBundles is independent: the backend stores it on
-  // the production record only and no longer requires it alongside the pair.
+  // productSize / productQty are an optional PAIR, sent together or not at all.
+  // The exception is an edit cut from a sheet, where a cleared product is sent
+  // as a size of "0" and a quantity of 0. productBundles is independent: the
+  // backend stores it on the production record only and no longer requires it
+  // alongside the pair.
   const size = numericText(entry.productSize);
   const hasProduct = Number(size) > 0 && Number(entry.howMany) > 0;
+  const zeroProduct = isEdit && !fromByProduct;
 
   // Each balance patta creates/updates a raw-material row from its size plus
   // the source sheet's point and grade. Half-filled rows never get this far —
@@ -184,8 +186,12 @@ function buildEntryPayload(entry, { isEdit = false } = {}) {
     // included. Without it the API adds the weight up from the items.
     sourceQty: typed(entry.manualWeight) ? kgToGm(entry.manualWeight) : blank,
     productionType: entry.productionType,
-    productSize: hasProduct ? size : blank,
-    productQty: hasProduct ? kgToGm(entry.howMany) : blank,
+    productSize: hasProduct ? size : zeroProduct ? "0" : blank,
+    productQty: hasProduct
+      ? kgToGm(entry.howMany)
+      : zeroProduct
+        ? 0
+        : blank,
     productBundles: Number(entry.productBundles) || blank,
     // A new run cut from a byproduct can't have any, so it doesn't mention them.
     balancePattas: fromByProduct && !isEdit ? undefined : balancePattas,
